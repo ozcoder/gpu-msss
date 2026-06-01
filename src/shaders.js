@@ -48,6 +48,10 @@ const BIND = {
   // binarize (same layout: 0=params, 1=read input, 2=write output)
   out_r:      `@group(0) @binding(1) var<storage, read> output: array<u32>;`,
   bwOut_rw:   `@group(0) @binding(2) var<storage, read_write> bwOut: array<u32>;`,
+
+  // segment-scan shaders: binding 1 = segSums read_write
+  segH_scan_rw: `@group(0) @binding(1) var<storage, read_write> segSumsH: array<vec4<f32>>;`,
+  segV_scan_rw: `@group(0) @binding(1) var<storage, read_write> segSumsV: array<vec4<f32>>;`,
 };
 
 export const RGB2LAB = `
@@ -243,6 +247,46 @@ fn integralVFixup(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgro
   let offset = segSumsV[col * params.numSegY + seg];
   for (var i = lid.y; i < segLen; i += 256u) {
     integral[(segStart + i) * params.width + col] += offset;
+  }
+}
+`;
+
+// ── Segment-sum exclusive prefix scan (GPU, replaces CPU readback) ─
+
+export const SEG_SCAN_H = `
+${STRUCT}
+${BIND.params}
+${BIND.segH_scan_rw}
+
+@compute @workgroup_size(1, 1)
+fn segScanH(@builtin(workgroup_id) wg: vec3<u32>) {
+  let row = wg.y;
+  let segCount = params.numSegX;
+  let base = row * segCount;
+  var running = vec4(0.0);
+  for (var i = 0u; i < segCount; i++) {
+    let tmp = segSumsH[base + i];
+    segSumsH[base + i] = running;
+    running += tmp;
+  }
+}
+`;
+
+export const SEG_SCAN_V = `
+${STRUCT}
+${BIND.params}
+${BIND.segV_scan_rw}
+
+@compute @workgroup_size(1, 1)
+fn segScanV(@builtin(workgroup_id) wg: vec3<u32>) {
+  let col = wg.x;
+  let segCount = params.numSegY;
+  let base = col * segCount;
+  var running = vec4(0.0);
+  for (var i = 0u; i < segCount; i++) {
+    let tmp = segSumsV[base + i];
+    segSumsV[base + i] = running;
+    running += tmp;
   }
 }
 `;

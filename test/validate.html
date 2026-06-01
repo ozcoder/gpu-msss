@@ -5,72 +5,102 @@
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body { font-family: system-ui, sans-serif; background: #111; color: #eee; padding: 2rem; display: flex; flex-direction: column; align-items: center; }
   h1 { font-weight: 300; margin-bottom: .5rem; }
-  #panels { display: flex; gap: 1.5rem; margin: 2rem 0; flex-wrap: wrap; justify-content: center; }
-  .panel { text-align: center; }
-  .panel canvas, .panel img { border-radius: 6px; max-width: 30vw; max-height: 50vh; }
-  .panel label { display: block; margin-top: .4rem; color: #888; font-size: .8rem; }
-  #status { margin-top: 1rem; font-size: .9rem; }
-  #results { margin-top: 1rem; padding: 1rem 2rem; border-radius: 8px; background: #1a1a1a; }
-  #results .pass { color: #4c4; }
-  #results .fail { color: #f44; }
+  p { color: #888; margin-bottom: 1rem; }
+  #results { margin-top: 1rem; width: 100%; max-width: 900px; }
+  .test-case { border: 1px solid #333; border-radius: 8px; padding: 1rem; margin-bottom: 1rem; background: #1a1a1a; }
+  .test-case h3 { font-weight: 400; margin-bottom: .5rem; }
+  .test-case .panels { display: flex; gap: 1rem; flex-wrap: wrap; justify-content: center; margin: .5rem 0; }
+  .test-case .panel { text-align: center; }
+  .test-case .panel canvas, .test-case .panel img { border-radius: 6px; max-width: 25vw; max-height: 40vh; }
+  .test-case .panel label { display: block; margin-top: .3rem; color: #888; font-size: .8rem; }
+  .test-case .verdict { font-size: 1.1rem; }
+  .pass { color: #4c4; }
+  .fail { color: #f44; }
+  #status { margin-top: .5rem; font-size: .9rem; color: #888; }
 </style>
 
 <h1>Validation</h1>
 <p>Comparing WebGPU output against reference CPU implementation</p>
 
-<div id="status">Initializing…</div>
+<div id="results">
+  <div class="test-case" id="test-saliency">
+    <h3>1. Saliency map</h3>
+    <div class="panels">
+      <div class="panel">
+        <img id="ref-img" src="/success-meme-baby-salient.jpg">
+        <label>Expected (reference CPU)</label>
+      </div>
+      <div class="panel">
+        <canvas id="act-saliency"></canvas>
+        <label>Actual (WebGPU)</label>
+      </div>
+      <div class="panel">
+        <canvas id="diff-saliency"></canvas>
+        <label>Difference (5×)</label>
+      </div>
+    </div>
+    <div class="verdict" id="verdict-saliency">…</div>
+  </div>
 
-<div id="panels">
-  <div class="panel">
-    <img id="refImg" src="/success-meme-baby-salient.jpg">
-    <label>Expected (reference CPU)</label>
-  </div>
-  <div class="panel">
-    <canvas id="actualCanvas"></canvas>
-    <label>Actual (WebGPU)</label>
-  </div>
-  <div class="panel">
-    <canvas id="diffCanvas"></canvas>
-    <label>Difference (5× exaggeration)</label>
+  <div class="test-case" id="test-binarize">
+    <h3>2. Binarized (level + quantize to 2 colors)</h3>
+    <div class="panels">
+      <div class="panel">
+        <img id="ref-bw-img" src="/success-meme-baby-salient-2color.jpg">
+        <label>Expected (reference CPU)</label>
+      </div>
+      <div class="panel">
+        <canvas id="act-binarize"></canvas>
+        <label>Actual (WebGPU)</label>
+      </div>
+      <div class="panel">
+        <canvas id="diff-binarize"></canvas>
+        <label>Difference (5×)</label>
+      </div>
+    </div>
+    <div class="verdict" id="verdict-binarize">…</div>
   </div>
 </div>
 
-<div id="results"></div>
+<div id="status">Initializing…</div>
 
 <script type="module">
 import { MSSS } from "../src/msss.js";
 import { imageDataFromURL, computeMSE, renderSaliency } from "../src/utils.js";
 
 const status = document.getElementById("status");
-const refImg = document.getElementById("refImg");
-const actualCanvas = document.getElementById("actualCanvas");
-const diffCanvas = document.getElementById("diffCanvas");
-const results = document.getElementById("results");
+const TOLERANCE = 50;
 
-const TOLERANCE = 50; // MSE threshold — JPEG artifacts in reference
+function renderDiff(canvas, actual, expected, width, height) {
+  const diffData = new Uint8ClampedArray(actual.length);
+  const expData = new Uint8Array(expected.buffer);
+  let maxDiff = 0;
+  for (let i = 0; i < actual.length; i += 4) {
+    const d = Math.abs(actual[i] - expData[i]);
+    if (d > maxDiff) maxDiff = d;
+  }
+  const scale = maxDiff > 0 ? Math.min(5, 255 / maxDiff) : 1;
+  for (let i = 0; i < actual.length; i += 4) {
+    const d = Math.abs(actual[i] - expData[i]);
+    const v = Math.min(255, Math.round(d * scale));
+    diffData[i] = v;
+    diffData[i + 1] = 0;
+    diffData[i + 2] = 0;
+    diffData[i + 3] = 255;
+  }
+  renderSaliency(canvas, diffData, width, height);
+}
 
 async function main() {
-  status.textContent = "Loading input image…";
-  let input;
+  status.textContent = "Loading images…";
+  let input, expected, expectedBw;
+
   try {
     input = await imageDataFromURL("/success-meme-baby.jpg");
-  } catch (e) {
-    status.textContent = "Failed to load input: " + e.message;
-    return;
-  }
-
-  status.textContent = "Loading reference output…";
-  let expected;
-  try {
     expected = await imageDataFromURL("/success-meme-baby-salient.jpg");
+    expectedBw = await imageDataFromURL("/success-meme-baby-salient-2color.jpg");
   } catch (e) {
-    status.textContent = "Failed to load reference: " + e.message;
-    return;
-  }
-
-  // Ensure dimensions match
-  if (input.width !== expected.width || input.height !== expected.height) {
-    status.textContent = "Dimension mismatch between input and reference";
+    status.textContent = "Failed to load images: " + e.message;
     return;
   }
 
@@ -91,42 +121,41 @@ async function main() {
     status.textContent = "Compute failed: " + e.message;
     return;
   }
+
+  const w = input.width, h = input.height;
+
+  // ── Test 1: saliency map ────────────────────────────────────────────
+  renderSaliency(document.getElementById("act-saliency"), output, w, h);
+  renderDiff(document.getElementById("diff-saliency"), output, expected.data, w, h);
+
+  const mse = computeMSE(output, expected.data, w, h);
+  const pass1 = mse <= TOLERANCE;
+  document.getElementById("verdict-saliency").innerHTML =
+    `<span class="${pass1 ? "pass" : "fail"}">${pass1 ? "PASS" : "FAIL"}</span> &mdash; MSE = ${mse.toFixed(2)} (tolerance = ${TOLERANCE})`;
+
+  // ── Test 2: binarize ────────────────────────────────────────────────
+  status.textContent = "Binarizing…";
+  let bwOutput;
+  try {
+    bwOutput = await msss.binarize(30, 70);
+  } catch (e) {
+    document.getElementById("verdict-binarize").innerHTML =
+      `<span class="fail">FAIL</span> &mdash; ${e.message}`;
+    msss.destroy();
+    status.textContent = "Binarize failed";
+    return;
+  }
+
+  renderSaliency(document.getElementById("act-binarize"), bwOutput, w, h);
+  renderDiff(document.getElementById("diff-binarize"), bwOutput, expectedBw.data, w, h);
+
+  const mseBw = computeMSE(bwOutput, expectedBw.data, w, h);
+  const pass2 = mseBw <= TOLERANCE;
+  document.getElementById("verdict-binarize").innerHTML =
+    `<span class="${pass2 ? "pass" : "fail"}">${pass2 ? "PASS" : "FAIL"}</span> &mdash; MSE = ${mseBw.toFixed(2)} (tolerance = ${TOLERANCE})`;
+
   msss.destroy();
-
-  // Compute MSE
-  const mse = computeMSE(output, expected.data, input.width, input.height);
-  const pass = mse <= TOLERANCE;
-
-  // Render actual
-  renderSaliency(actualCanvas, output, input.width, input.height);
-
-  // Render difference (exaggerated)
-  const diffData = new Uint8ClampedArray(output.length);
-  const expData = new Uint8Array(expected.data.buffer);
-  let maxDiff = 0;
-  for (let i = 0; i < output.length; i += 4) {
-    const d = Math.abs(output[i] - expData[i]);
-    if (d > maxDiff) maxDiff = d;
-  }
-  const scale = maxDiff > 0 ? Math.min(5, 255 / maxDiff) : 1;
-  for (let i = 0; i < output.length; i += 4) {
-    const d = Math.abs(output[i] - expData[i]);
-    const v = Math.min(255, Math.round(d * scale));
-    diffData[i] = v;
-    diffData[i + 1] = 0;
-    diffData[i + 2] = 0;
-    diffData[i + 3] = 255;
-  }
-  renderSaliency(diffCanvas, diffData, input.width, input.height);
-
-  // Show results
-  const cls = pass ? "pass" : "fail";
-  results.innerHTML = `
-    <div class="${cls}"><strong>${pass ? "PASS" : "FAIL"}</strong></div>
-    <div>MSE = ${mse.toFixed(2)} (tolerance = ${TOLERANCE})</div>
-    <div>Max per-pixel diff = ${maxDiff}</div>
-  `;
-  status.textContent = pass ? "Validation passed" : "Validation failed — MSE exceeds tolerance";
+  status.textContent = pass1 && pass2 ? "All tests passed" : "Some tests failed";
 }
 
 main().catch(e => {

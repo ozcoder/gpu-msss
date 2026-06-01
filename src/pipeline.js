@@ -72,8 +72,10 @@ export class MSSSPipeline {
       gaussianY:    make(Shaders.GAUSSIAN_Y,   "gaussianY",    [16, 16, 1]),
       integralH:    make(Shaders.INTEGRAL_H,   "integralH",    [SEG_WG, 1, 1]),
       integralHFix: make(Shaders.INTEGRAL_H_FIXUP, "integralHFixup", [SEG_WG, 1, 1]),
+      segScanH:     make(Shaders.SEG_SCAN_H,   "segScanH",    [1, 1, 1]),
       integralV:    make(Shaders.INTEGRAL_V,   "integralV",    [1, SEG_WG, 1]),
       integralVFix: make(Shaders.INTEGRAL_V_FIXUP, "integralVFixup", [1, SEG_WG, 1]),
+      segScanV:     make(Shaders.SEG_SCAN_V,   "segScanV",    [1, 1, 1]),
       saliency:     make(Shaders.SALIENCY,     "computeSaliency", [16, 16, 1]),
       reduceMax:    make(Shaders.REDUCE_MAX,   "reduceMax",    [SEG_WG, 1, 1]),
       normalize:    make(Shaders.NORMALIZE,    "normalize",    [16, 16, 1]),
@@ -105,8 +107,10 @@ export class MSSSPipeline {
       gaussianY:    mk(p.gaussianY,    {binding:0,name:'params'}, {binding:1,name:'temp'},     {binding:2,name:'blurred'}),
       integralH:    mk(p.integralH,    {binding:0,name:'params'}, {binding:1,name:'lab'},      {binding:2,name:'integral'}, {binding:3,name:'segSumsH'}),
       integralHFix: mk(p.integralHFix, {binding:0,name:'params'}, {binding:1,name:'integral'}, {binding:2,name:'segSumsH'}),
+      segScanH:     mk(p.segScanH,     {binding:0,name:'params'}, {binding:1,name:'segSumsH'}),
       integralV:    mk(p.integralV,    {binding:0,name:'params'}, {binding:1,name:'integral'}, {binding:2,name:'segSumsV'}),
       integralVFix: mk(p.integralVFix, {binding:0,name:'params'}, {binding:1,name:'integral'}, {binding:2,name:'segSumsV'}),
+      segScanV:     mk(p.segScanV,     {binding:0,name:'params'}, {binding:1,name:'segSumsV'}),
       saliency:     mk(p.saliency,     {binding:0,name:'params'}, {binding:1,name:'blurred'},   {binding:2,name:'integral'}, {binding:3,name:'saliency'}),
       reduceMax:    mk(p.reduceMax,    {binding:0,name:'params'}, {binding:1,name:'saliency'}, {binding:2,name:'maxVals'}),
       normalize:    mk(p.normalize,    {binding:0,name:'params'}, {binding:1,name:'saliency'}, {binding:2,name:'output'}),
@@ -169,32 +173,17 @@ export class MSSSPipeline {
     const u32 = new Uint32Array(pixels.buffer);
     d.queue.writeBuffer(this.buf.input, 0, u32);
 
-    // ── 1–4: rgb2lab → gaussianX → gaussianY → integralH ───────────
+    // ── Single submit: rgb2lab → gaussian → integral (GPU-only prefix) → saliency → reduceMax
     this._makeEncoder();
     this._makePass();
-    this._dispatch("rgb2lab",   ceilDiv(this.w, 16), ceilDiv(this.h, 16));
-    this._dispatch("gaussianX", ceilDiv(this.w, 16), ceilDiv(this.h, 16));
-    this._dispatch("gaussianY", ceilDiv(this.w, 16), ceilDiv(this.h, 16));
-    this._dispatch("integralH", this.numSegX, this.h);
-    this._endPass();
-    this._submitAndNew();
-    await this._readSegSums("H");
-
-    // ── 5: integralHFix ──────────────────────────────────────────────
-    this._makePass();
+    this._dispatch("rgb2lab",     ceilDiv(this.w, 16), ceilDiv(this.h, 16));
+    this._dispatch("gaussianX",   ceilDiv(this.w, 16), ceilDiv(this.h, 16));
+    this._dispatch("gaussianY",   ceilDiv(this.w, 16), ceilDiv(this.h, 16));
+    this._dispatch("integralH",   this.numSegX, this.h);
+    this._dispatch("segScanH",    1, this.h);
     this._dispatch("integralHFix", this.numSegX, this.h);
-    this._endPass();
-    this._submitAndNew();
-
-    // ── 6: integralV ─────────────────────────────────────────────────
-    this._makePass();
-    this._dispatch("integralV",  this.w, this.numSegY);
-    this._endPass();
-    this._submitAndNew();
-    await this._readSegSums("V");
-
-    // ── 7–9: integralVFix → saliency → reduceMax ─────────────────────
-    this._makePass();
+    this._dispatch("integralV",   this.w, this.numSegY);
+    this._dispatch("segScanV",    this.w, 1);
     this._dispatch("integralVFix", this.w, this.numSegY);
     this._dispatch("saliency",    ceilDiv(this.w, 16), ceilDiv(this.h, 16));
     const numMaxWG = ceilDiv(this.n, SEG_WG);
@@ -206,7 +195,7 @@ export class MSSSPipeline {
     const { minVal, maxVal } = await this._readMax(numMaxWG);
     this._writeParams(Math.max(maxVal, 1e-10), minVal);
 
-    // ── 9: normalize ─────────────────────────────────────────────────
+    // ── normalize ─────────────────────────────────────────────────────
     this._makeEncoder();
     this._makePass();
     this._dispatch("normalize", ceilDiv(this.w, 16), ceilDiv(this.h, 16));
@@ -215,46 +204,6 @@ export class MSSSPipeline {
     this._finish();
 
     return await this._readOutput();
-  }
-
-  // ── segment-sum readback (CPU-side prefix for fixup) ───────────────
-
-  async _readSegSums(dir) {
-    const d = this.device;
-    const isH = dir === "H";
-    const srcBuf = isH ? this.buf.segSumsH : this.buf.segSumsV;
-    const staging = d.createBuffer({
-      size: srcBuf.size,
-      usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
-    });
-    const enc = d.createCommandEncoder();
-    enc.copyBufferToBuffer(srcBuf, 0, staging, 0, srcBuf.size);
-    d.queue.submit([enc.finish()]);
-
-    await staging.mapAsync(GPUMapMode.READ);
-    const raw = new Float32Array(staging.getMappedRange());
-    const nChunks  = isH ? this.numSegX * this.h : this.w * this.numSegY;
-    const outBuf   = isH ? this.buf.segSumsH : this.buf.segSumsV;
-    const segStride = isH ? this.numSegX : this.numSegY;
-    const E = 4; // vec4<f32> stride = 16 bytes = 4 floats
-
-    // Replace segment totals with cumulative offsets:
-    // offset[seg] = sum of totals for segments 0..seg-1 in the same row/column.
-    const prefix = new Float32Array(nChunks * E);
-    for (let idx = 0; idx < nChunks; idx++) {
-      const segIdx = idx % segStride;
-      if (segIdx === 0) {
-        prefix[idx * E] = prefix[idx * E + 1] = prefix[idx * E + 2] = 0;
-      } else {
-        const prev = idx - 1;
-        prefix[idx * E]     = prefix[prev * E]     + raw[prev * E];
-        prefix[idx * E + 1] = prefix[prev * E + 1] + raw[prev * E + 1];
-        prefix[idx * E + 2] = prefix[prev * E + 2] + raw[prev * E + 2];
-      }
-    }
-    d.queue.writeBuffer(outBuf, 0, prefix.buffer);
-    staging.unmap();
-    staging.destroy();
   }
 
   // ── max-value readback ─────────────────────────────────────────────
