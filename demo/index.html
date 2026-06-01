@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>gpu-msss demo</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: system-ui, sans-serif; background: #111; color: #eee; min-height: 100vh; display: flex; flex-direction: column; align-items: center; padding: 2rem; }
+  h1 { font-weight: 300; margin-bottom: .5rem; }
+  p { color: #888; margin-bottom: 2rem; }
+  #drop { width: 100%; max-width: 640px; height: 240px; border: 2px dashed #555; border-radius: 12px; display: flex; align-items: center; justify-content: center; cursor: pointer; transition: .2s; flex-direction: column; gap: .5rem; }
+  #drop.dragover { border-color: #4af; background: #1a2636; }
+  #drop input { display: none; }
+  #drop .hint { color: #666; font-size: .9rem; }
+  #gallery { display: flex; gap: 2rem; margin-top: 2rem; flex-wrap: wrap; justify-content: center; }
+  .panel { text-align: center; }
+  .panel canvas, .panel img { border-radius: 8px; max-width: 100%; max-height: 60vh; }
+  .panel label { display: block; margin-top: .5rem; color: #888; font-size: .85rem; }
+  #status { margin-top: 1rem; color: #888; }
+  #download { margin-top: 1rem; padding: .5rem 1.5rem; border: 0; border-radius: 6px; background: #4af; color: #fff; cursor: pointer; display: none; font-size: .9rem; }
+  #download:hover { background: #6bf; }
+  .thresholds { display: flex; gap: 1rem; align-items: center; margin-top: 1rem; flex-wrap: wrap; justify-content: center; }
+  .thresholds label { color: #888; font-size: .85rem; }
+  .thresholds input { width: 80px; padding: .3rem; border: 1px solid #555; border-radius: 4px; background: #222; color: #eee; font-size: .85rem; text-align: center; }
+  #bw-section { display: none; margin-top: 1rem; text-align: center; }
+  #bw-section.visible { display: block; }
+  #run-bw { padding: .4rem 1rem; border: 0; border-radius: 6px; background: #4af; color: #fff; cursor: pointer; font-size: .85rem; }
+  #run-bw:hover { background: #6bf; }
+  #download-bw { margin-top: .5rem; padding: .3rem 1rem; border: 0; border-radius: 6px; background: #4af; color: #fff; cursor: pointer; display: none; font-size: .85rem; }
+  #download-bw:hover { background: #6bf; }
+</style>
+
+<h1>gpu-msss</h1>
+<p>Maximum Symmetric Surround Saliency &middot; WebGPU</p>
+
+<div id="drop">
+  <strong>Drop an image here</strong>
+  <span class="hint">or click to browse</span>
+  <input type="file" accept="image/*">
+</div>
+
+<div id="status">Waiting for image…</div>
+<button id="download">Download saliency map</button>
+
+<div class="thresholds">
+  <label>Low: <input id="thresh-low" type="number" min="1" max="99" value="30" step="1"></label>
+  <label>High: <input id="thresh-high" type="number" min="0" max="100" value="70" step="1"></label>
+</div>
+
+<div id="bw-section">
+  <button id="run-bw">Generate B&W</button>
+  <div class="panel" id="panel-bw">
+    <label>Black &amp; White</label>
+  </div>
+  <button id="download-bw">Download B&W</button>
+</div>
+
+<div id="gallery">
+  <div class="panel" id="panel-input">
+    <label>Input</label>
+  </div>
+  <div class="panel" id="panel-output">
+    <label>Saliency map</label>
+  </div>
+</div>
+
+<script type="module" src="./demo.js"></script>
